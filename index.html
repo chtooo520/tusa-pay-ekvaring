@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TUSA PAY — Terminal Acquiring</title>
+    
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-firestore-compat.js"></script>
+
+    <style>
+        :root {
+            --bg-gradient: linear-gradient(180deg, #060f0b 0%, #020403 100%);
+            --glass-bg: rgba(9, 18, 13, 0.96);
+            --glass-border: rgba(0, 230, 118, 0.18);
+            --accent-green: #00e676;
+            --accent-blue: #00b0ff;
+            --text-white: #ffffff;
+            --text-gray: #788c81;
+            --card-bg: rgba(255, 255, 255, 0.03);
+            --card-border: rgba(255, 255, 255, 0.06);
+        }
+
+        * {
+            box-sizing: border-box; margin: 0; padding: 0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            -webkit-tap-highlight-color: transparent; user-select: none;
+        }
+
+        body {
+            background: var(--bg-gradient); color: var(--text-white);
+            min-height: 100vh; display: flex; flex-direction: column;
+            align-items: center; justify-content: center; padding: 16px;
+        }
+
+        .terminal-container {
+            width: 100%; max-width: 360px; background: var(--glass-bg);
+            border: 1px solid var(--glass-border); border-radius: 24px;
+            padding: 20px; display: flex; flex-direction: column; gap: 16px;
+            box-shadow: 0 12px 40px rgba(0,0,0,0.6); position: relative;
+        }
+
+        .screen { display: none; flex-direction: column; gap: 16px; width: 100%; }
+        .screen.active { display: flex; }
+
+        .screen-title { font-size: 1.1rem; font-weight: 800; text-align: center; color: var(--text-gray); }
+        
+        .pin-display {
+            display: flex; justify-content: center; gap: 12px; margin: 10px 0;
+        }
+        .pin-dot {
+            width: 16px; height: 16px; border-radius: 50%; 
+            border: 2px solid var(--card-border); background: transparent;
+        }
+        .pin-dot.filled {
+            background: var(--accent-green); border-color: var(--accent-green);
+            box-shadow: 0 0 8px var(--accent-green);
+        }
+
+        .numpad {
+            display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+        }
+        .num-btn {
+            background: var(--card-bg); border: 1px solid var(--card-border);
+            color: #fff; font-size: 1.5rem; font-weight: 600; padding: 18px 0;
+            border-radius: 16px; cursor: pointer; outline: none;
+        }
+        .num-btn:active { background: rgba(255,255,255,0.08); }
+        .num-btn.action-btn { color: #ff5252; font-size: 1.2rem; }
+        .num-btn.submit-btn { color: var(--accent-green); font-size: 1.2rem; }
+
+        .user-status-bar {
+            display: flex; justify-content: space-between; align-items: center;
+            background: rgba(255,255,255,0.02); padding: 10px 14px; border-radius: 12px;
+            font-size: 0.85rem; border: 1px solid var(--card-border);
+        }
+        .amount-display {
+            text-align: right; font-size: 2.5rem; font-weight: 800;
+            color: var(--accent-green); padding: 10px 4px; border-bottom: 2px solid var(--glass-border);
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+
+        .modal-overlay {
+            display: none; position: fixed; top: 0; left: 0; right: 0; bottom: 0;
+            background: rgba(0,0,0,0.9); backdrop-filter: blur(8px);
+            z-index: 1000; justify-content: center; align-items: center; padding: 16px;
+        }
+        .modal-card {
+            background: #08120d; border: 1px solid var(--glass-border);
+            padding: 24px; border-radius: 24px; width: 100%; max-width: 320px;
+            display: flex; flex-direction: column; gap: 16px; text-align: center;
+        }
+        .qr-wrapper {
+            background: white; padding: 12px; border-radius: 16px; align-self: center;
+            display: flex; justify-content: center; align-items: center;
+            width: 204px; height: 204px; margin: 0 auto;
+        }
+        .btn-cancel {
+            background: rgba(255,255,255,0.05); color: #fff; border: none;
+            padding: 12px; border-radius: 12px; font-weight: 700; width: 100%; cursor: pointer;
+        }
+
+        .pos-receipt-paper {
+            background: #f8f9fa; color: #000; font-family: "Courier New", monospace;
+            padding: 14px; text-align: left; font-size: 0.75rem; border-radius: 6px;
+            box-shadow: inset 0 0 10px rgba(0,0,0,0.1); margin-top: 5px;
+        }
+        
+        @keyframes blink {
+            0% { opacity: 0.4; }
+            50% { opacity: 1; }
+            100% { opacity: 0.4; }
+        }
+    </style>
+</head>
+<body>
+
+    <div class="terminal-container">
+        
+        <!-- ЭКРАН 1: ВХОД ПО ПИН-КОДУ -->
+        <section id="screen-pin" class="screen active">
+            <div class="screen-title">ВВЕДИТЕ ПИН-КОД ДЛЯ ВХОДА</div>
+            <div class="pin-display">
+                <div class="pin-dot" id="dot-0"></div>
+                <div class="pin-dot" id="dot-1"></div>
+                <div class="pin-dot" id="dot-2"></div>
+                <div class="pin-dot" id="dot-3"></div>
+            </div>
+            <div class="numpad">
+                <button class="num-btn" onclick="pressPin('1')">1</button>
+                <button class="num-btn" onclick="pressPin('2')">2</button>
+                <button class="num-btn" onclick="pressPin('3')">3</button>
+                <button class="num-btn" onclick="pressPin('4')">4</button>
+                <button class="num-btn" onclick="pressPin('5')">5</button>
+                <button class="num-btn" onclick="pressPin('6')">6</button>
+                <button class="num-btn" onclick="pressPin('7')">7</button>
+                <button class="num-btn" onclick="pressPin('8')">8</button>
+                <button class="num-btn" onclick="pressPin('9')">9</button>
+                <button class="num-btn action-btn" onclick="clearPin()">C</button>
+                <button class="num-btn" onclick="pressPin('0')">0</button>
+                <button class="num-btn action-btn" disabled style="opacity: 0.2;">➔</button>
+            </div>
+        </section>
+
+        <!-- ЭКРАН 2: РАБОЧИЙ ЭКРАН ВВОДА СУММЫ -->
+        <section id="screen-amount" class="screen">
+            <div class="user-status-bar">
+                <span id="user-name" style="font-weight:700; color: #fff;">Загрузка...</span>
+                <span id="user-balance" style="color: var(--accent-green); font-weight:800;">0 ₽</span>
+            </div>
+            
+            <div class="amount-display" id="amount-val">0</div>
+            
+            <div class="numpad">
+                <button class="num-btn" onclick="pressAmount('1')">1</button>
+                <button class="num-btn" onclick="pressAmount('2')">2</button>
+                <button class="num-btn" onclick="pressAmount('3')">3</button>
+                <button class="num-btn" onclick="pressAmount('4')">4</button>
+                <button class="num-btn" onclick="pressAmount('5')">5</button>
+                <button class="num-btn" onclick="pressAmount('6')">6</button>
+                <button class="num-btn" onclick="pressAmount('7')">7</button>
+                <button class="num-btn" onclick="pressAmount('8')">8</button>
+                <button class="num-btn" onclick="pressAmount('9')">9</button>
+                <button class="num-btn action-btn" onclick="clearAmount()">C</button>
+                <button class="num-btn" onclick="pressAmount('0')">0</button>
+                <button class="num-btn submit-btn" onclick="createAcquiringQr()" style="background: rgba(0,230,118,0.1); border: 1px solid var(--accent-green);">ОК</button>
+            </div>
+            <button class="btn-cancel" onclick="logout()" style="margin-top: 5px; font-size: 0.8rem; padding: 8px;">Выйти из аккаунта</button>
+        </section>
+
+    </div>
+
+    <!-- МОДАЛКА ОПЛАТЫ ПО QR -->
+    <div class="modal-overlay" id="qr-modal">
+        <div class="modal-card">
+            <h3 style="font-weight: 800; font-size: 1.2rem;">Оплата приема</h3>
+            <p style="color: var(--text-gray); font-size: 1.1rem; font-weight: 700;" id="qr-amount-text">0 ₽</p>
+            <div class="qr-wrapper" id="qr-holder"></div>
+            <p style="font-size: 0.75rem; color: var(--accent-blue); animation: blink 1.5s infinite;">⏳ Ожидание сканирования клиентом...</p>
+            
+            <button class="btn-cancel" style="background: var(--accent-green); color:#000;" onclick="forceApprovePayment()">🟢 Подтвердить вручную</button>
+            <button class="btn-cancel" onclick="closeQrModal()">Отмена</button>
+        </div>
+    </div>
+
+    <!-- МОДАЛКА УСПЕШНОГО ЧЕКА -->
+    <div class="modal-overlay" id="receipt-modal">
+        <div class="modal-card">
+            <span style="font-size: 2rem;">⚡</span>
+            <h3 style="font-weight: 800; color: var(--accent-green);">Платеж зачислен!</h3>
+            <div class="pos-receipt-paper" id="receipt-content"></div>
+            <button class="btn-cancel" style="background: var(--accent-green); color:#000;" onclick="closeModal('receipt-modal')">Готово</button>
+        </div>
+    </div>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyA1nrHwtnahLaU6FEINNIKM03QYwKhThYo",
+            authDomain: "tusa-pay.firebaseapp.com",
+            projectId: "tusa-pay",
+            storageBucket: "tusa-pay.firebasestorage.app",
+        };
+
+        let db = null;
+        let currentUserDocId = null; 
+        let currentUserData = null;
+        let activeUserListener = null;
+        let activeTxListener = null;
+        
+        let currentPin = "";
+        let currentAmount = "0";
+        let currentTxId = null;
+
+        try {
+            firebase.initializeApp(firebaseConfig);
+            db = firebase.firestore();
+        } catch(e) { console.error("Firebase init error:", e); }
+
+        // --- ЛОГИКА ПИН-КОДА ---
+        function pressPin(num) {
+            if (currentPin.length >= 4) return;
+            currentPin += num;
+            updatePinDots();
+            if (currentPin.length === 4) {
+                setTimeout(verifyPin, 250);
+            }
+        }
+
+        function clearPin() {
+            currentPin = "";
+            updatePinDots();
+        }
+
+        function updatePinDots() {
+            for (let i = 0; i < 4; i++) {
+                const dot = document.getElementById(`dot-${i}`);
+                if (i < currentPin.length) dot.classList.add("filled");
+                else dot.classList.remove("filled");
+            }
+        }
+
+        async function verifyPin() {
+            if (!db) return alert("База данных недоступна");
+            
+            try {
+                const snapshot = await db.collection("users").where("pin", "==", currentPin).get();
+                if (snapshot.empty) {
+                    alert("⚠️ Неверный ПИН-код!");
+                    clearPin();
+                    return;
+                }
+                
+                const userDoc = snapshot.docs[0];
+                currentUserDocId = userDoc.id;
+                
+                listenToUserStatus();
+                
+                document.getElementById("screen-pin").classList.remove("active");
+                document.getElementById("screen-amount").classList.add("active");
+                clearPin();
+            } catch (e) {
+                alert("Ошибка авторизации: " + e.message);
+                clearPin();
+            }
+        }
+
+        function listenToUserStatus() {
+            if (activeUserListener) activeUserListener();
+            
+            activeUserListener = db.collection("users").doc(currentUserDocId).onSnapshot((doc) => {
+                if (doc.exists) {
+                    currentUserData = doc.data();
+                    document.getElementById("user-name").textContent = `👤 ${currentUserData.name || "Сотрудник"}`;
+                    document.getElementById("user-balance").textContent = `${currentUserData.balance || 0} ₽`;
+                }
+            });
+        }
+
+        function logout() {
+            if (activeUserListener) { activeUserListener(); activeUserListener = null; }
+            currentUserDocId = null;
+            currentUserData = null;
+            currentAmount = "0";
+            document.getElementById("amount-val").textContent = "0";
+            document.getElementById("screen-amount").classList.remove("active");
+            document.getElementById("screen-pin").classList.add("active");
+        }
+
+        // --- ЛОГИКА ВВОД СУММЫ ---
+        function pressAmount(num) {
+            if (currentAmount === "0") {
+                if (num === "0") return;
+                currentAmount = num;
+            } else {
+                if (currentAmount.length >= 7) return; 
+                currentAmount += num;
+            }
+            document.getElementById("amount-val").textContent = formatMoney(currentAmount);
+        }
+
+        function clearAmount() {
+            currentAmount = "0";
+            document.getElementById("amount-val").textContent = "0";
+        }
+
+        function formatMoney(str) {
+            return parseFloat(str).toLocaleString('ru-RU') + " ₽";
+        }
+
+        // --- ГЕНЕРАЦИЯ QR И ПРИЕМ ОПЛАТЫ ---
+        function createAcquiringQr() {
+            const sum = parseInt(currentAmount);
+            if (sum <= 0 || isNaN(sum)) return alert("Введите сумму больше нуля!");
+
+            currentTxId = "acq_" + Date.now();
+            
+            // 1. Создаем транзакцию в Firestore
+            db.collection("transactions").doc(currentTxId).set({
+                amount: sum,
+                status: "pending",
+                recipientId: currentUserDocId, 
+                recipientName: currentUserData.name || "Сотрудник",
+                type: "Acquiring",
+                timestamp: firebase.firestore.FieldValue.serverTimestamp()
+            });
+
+            // 2. СНАЧАЛА выводим данные на экран и открываем модалку (делаем элемент видимым)
+            document.getElementById("qr-amount-text").textContent = `${sum} ₽`;
+            const holder = document.getElementById("qr-holder");
+            holder.innerHTML = ""; 
+            document.getElementById("qr-modal").style.display = "flex";
+
+            // 3. ТЕПЕРЬ генерируем код напрямую внутрь ставшего видимым контейнера
+            try {
+                new QRCode(holder, {
+                    text: `https://chtooo520.github.io/pay.html?tx=${currentTxId}&amount=${sum}`,
+                    width: 180,
+                    height: 180,
+                    correctLevel: QRCode.CorrectLevel.M
+                });
+                
+                // Фикс центрирования картинок внутри библиотеки
+                setTimeout(() => {
+                    const img = holder.querySelector("img");
+                    if (img) img.style.margin = "0 auto";
+                }, 50);
+
+            } catch (err) {
+                console.error("Ошибка библиотеки QRCode:", err);
+                holder.innerHTML = `<div style="color:#ff5252; font-size:0.8rem; padding:20px;">Ошибка генерации картинки QR</div>`;
+            }
+
+            // 4. Запускаем слушатель изменений статуса транзакции
+            listenToPayment(currentTxId);
+        }
+
+        function listenToPayment(txId) {
+            if (activeTxListener) activeTxListener();
+
+            activeTxListener = db.collection("transactions").doc(txId).onSnapshot(async (doc) => {
+                const data = doc.data();
+                if (data && data.status === "success") {
+                    if (activeTxListener) { activeTxListener(); activeTxListener = null; }
+                    await creditMoneyToUser(data.recipientId, data.amount, txId);
+                }
+            });
+        }
+
+        async function creditMoneyToUser(userId, amount, txId) {
+            const userRef = db.collection("users").doc(userId);
+            const txRef = db.collection("transactions").doc(txId);
+
+            try {
+                await db.runTransaction(async (transaction) => {
+                    const userSnap = await transaction.get(userRef);
+                    if (!userSnap.exists) throw new Error("Пользователь не найден в БД!");
+
+                    let currentBalance = userSnap.data().balance || 0;
+                    let newBalance = currentBalance + amount;
+
+                    transaction.update(userRef, { balance: newBalance });
+                    transaction.update(txRef, { status: "completed" });
+                });
+
+                document.getElementById("qr-modal").style.display = "none";
+                showFinalReceipt(amount);
+                clearAmount();
+
+            } catch (e) {
+                alert("Ошибка распределения платежа: " + e.message);
+            }
+        }
+
+        function forceApprovePayment() {
+            if (currentTxId) {
+                db.collection("transactions").doc(currentTxId).update({ status: "success" });
+            }
+        }
+
+        function closeQrModal() {
+            document.getElementById("qr-modal").style.display = "none";
+            if (activeTxListener) { activeTxListener(); activeTxListener = null; }
+        }
+
+        function showFinalReceipt(amount) {
+            const paper = document.getElementById("receipt-content");
+            const timeStr = new Date().toLocaleTimeString();
+            paper.innerHTML = `
+                <div style="text-align:center; font-weight:bold; margin-bottom:5px;">*** TUSA ACQUIRING ***</div>
+                <div>СТАТУС: ОПЛАЧЕНО УСПЕШНО</div>
+                <div>ВРЕМЯ: ${timeStr}</div>
+                <div>ПОЛУЧАТЕЛЬ: ${currentUserData.name || "Сотрудник"}</div>
+                <div>ID ТЕРМИНАЛА: ${currentUserDocId}</div>
+                <hr style="border:dashed #000 1px; margin:5px 0;">
+                <div style="font-weight:bold; font-size:0.9rem; text-align:right;">ЗАЧИСЛЕНО: +${amount} ₽</div>
+                <hr style="border:dashed #000 1px; margin:5px 0;">
+                <div style="text-align:center; color:#555;">Баланс аккаунта обновлен</div>
+            `;
+            document.getElementById("receipt-modal").style.display = "flex";
+        }
+
+        function closeModal(id) { document.getElementById(id).style.display = "none"; }
+    </script>
+</body>
+</html>
